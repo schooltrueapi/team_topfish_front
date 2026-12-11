@@ -68,7 +68,29 @@ export interface PriceTagItem {
    weightBrightness?: number // яркость/контрастность веса (20..100%, по умолчанию 90)
    badgeScale?: number // масштаб шильдика обработки (70..140%, default 100)
    logoScale?: number // масштаб логотипа (50..150%, default 100)
+   // Акционная цена и смайл-акценты
+   isPromo?: boolean // Акционный ценник (красная новая цена + зачёркнутая старая + стрелка вниз)
+   promoPrice?: string // Новая акционная цена (например: 2499), а tag.price становится зачёркнутой старой
+   oldPrice?: string // Устаревшее поле старой цены (для обратной совместимости)
+   emoji?: string // Необязательный смайл (🔥, ⚡, 💥, ⭐, 👑, 🐟 и т.д.)
+   emojiPosition?: 'price' | 'title' // Где показывать смайл: возле цены или в названии
 }
+
+export const PROMO_CORAL_COLOR = '#FF4E3A'
+export const PROMO_OLD_PRICE_COLOR = '#E2E8F0'
+
+export const TOPFISH_EMOJIS: { icon: string; label: string }[] = [
+   { icon: '🔥', label: 'Огонь / Хит' },
+   { icon: '⚡', label: 'Молния / Шок-цена' },
+   { icon: '💥', label: 'Скидка / Бомба' },
+   { icon: '⭐', label: 'Топ выбор' },
+   { icon: '👑', label: 'Премиум' },
+   { icon: '🐟', label: 'Рыбка' },
+   { icon: '❤️', label: 'Любимое' },
+   { icon: '👍', label: 'Советуем' },
+   { icon: '🆕', label: 'Новинка' },
+   { icon: '❄️', label: 'Свежак / Х/К' },
+]
 
 export interface BatchPriceTagItem extends PriceTagItem {
    rowNumber?: number
@@ -210,6 +232,7 @@ export interface TitleToken {
    prefix?: string
    suffix?: string
    isDesc: boolean
+   isEmoji?: boolean
 }
 
 export interface DynamicTitleLayout {
@@ -229,10 +252,12 @@ export interface DynamicTitleLayout {
 // укладывает слова в естественный поток строк (как в эталонных референсах) и гарантирует безопасный зазор до цены.
 export const computeDynamicTitleLayout = (
    title: string,
-   desc: string
+   desc: string,
+   titleEmoji?: string
 ): DynamicTitleLayout => {
    const rawTitle = (title || '').trim().toUpperCase()
    const cleanDesc = (desc || '').trim().toUpperCase()
+   const cleanEmoji = (titleEmoji || '').trim()
    // Если название не заполнено, используем плейсхолдер «НАЗВАНИЕ ТОВАРА»
    const cleanTitle = rawTitle || (cleanDesc ? '' : 'НАЗВАНИЕ ТОВАРА')
 
@@ -244,6 +269,10 @@ export const computeDynamicTitleLayout = (
       .split(/\s+/)
       .filter(Boolean)
       .forEach((w) => rawTokens.push({ text: w, isDesc: false }))
+
+   if (cleanEmoji) {
+      rawTokens.push({ text: cleanEmoji, isDesc: false, isEmoji: true })
+   }
 
    if (cleanDesc) {
       const descWords = cleanDesc.split(/\s+/).filter(Boolean)
@@ -260,7 +289,7 @@ export const computeDynamicTitleLayout = (
    }
 
    // 1. Одиночное слово без описания (СИГ, ЯЗЬ, СУДАК, ТЕРПУГ, СКУМБРИЯ, ПОТРАШЕННАЯ):
-   if (!cleanDesc && rawTokens.length === 1) {
+   if (!cleanDesc && !cleanEmoji && rawTokens.length === 1) {
       const singleToken = rawTokens[0]
       const wCoeff = measureOnestTextWidth(singleToken.text, 1)
       const fitSize = Math.floor(maxW / Math.max(0.1, wCoeff))
@@ -304,8 +333,12 @@ export const computeDynamicTitleLayout = (
       let hasOverflow = false
 
       for (const t of rawTokens) {
-         const tStr = (t.prefix || '') + t.text + (t.suffix || '')
-         const tW = measureOnestTextWidth(tStr, sz)
+         const tW = t.isEmoji
+            ? sz * 1.15
+            : measureOnestTextWidth(
+                 (t.prefix || '') + t.text + (t.suffix || ''),
+                 sz
+              )
          if (tW > maxW) {
             hasOverflow = true
             break
@@ -375,14 +408,67 @@ export const computeDynamicTitleScaleY = (
 }
 
 // Умное динамическое масштабирование цены по сетке (Grid Auto-Scaling):
-export const computeDynamicPriceFontSize = (price: string): number => {
+export const computeDynamicPriceFontSize = (
+   price: string,
+   isPromo: boolean = false
+): number => {
    const cleanPrice = (price || '0').trim()
    const len = cleanPrice.length
+   if (isPromo) {
+      if (len <= 3) return 200
+      if (len <= 4) return 184
+      if (len <= 5) return 154
+      if (len <= 6) return 130
+      return 112
+   }
    if (len <= 3) return 226 // 250, 500, 324
    if (len <= 4) return 216 // 3333, 1111 (золотой эталон заказчика: ровно 216px!)
    if (len <= 5) return 180 // 12345
    if (len <= 6) return 150
    return 130
+}
+
+// Размер старой зачёркнутой цены в акционном блоке
+export const computePromoOldPriceFontSize = (
+   oldPrice: string,
+   mainPriceSize: number
+): number => {
+   const len = (oldPrice || '').trim().length
+   const base = Math.max(32, Math.min(48, Math.round(mainPriceSize * 0.25)))
+   if (len >= 6) return Math.min(base, 36)
+   if (len >= 5) return Math.min(base, 40)
+   return base
+}
+
+// Единое вычисление актуальной цены и старой зачёркнутой цены (поддержка ввода новой акционной цены)
+export const getEffectivePrices = (
+   tag: PriceTagItem
+): {
+   isPromoActive: boolean
+   mainPrice: string
+   crossedOldPrice: string
+} => {
+   if (!tag.isPromo) {
+      return {
+         isPromoActive: false,
+         mainPrice: (tag.price || '0').trim(),
+         crossedOldPrice: '',
+      }
+   }
+   const promo = (tag.promoPrice || '').trim()
+   if (promo) {
+      return {
+         isPromoActive: true,
+         mainPrice: promo,
+         crossedOldPrice: (tag.price || '').trim(),
+      }
+   }
+   const legacyOld = (tag.oldPrice || '').trim()
+   return {
+      isPromoActive: true,
+      mainPrice: (tag.price || '0').trim(),
+      crossedOldPrice: legacyOld,
+   }
 }
 
 // Расчёт цвета и толщины шрифта для граммовки веса на основе заданной яркости (20..100%)
@@ -451,6 +537,11 @@ const DEFAULT_TAG: PriceTagItem = {
    weightBrightness: TOPFISH_DEFAULTS.weightBrightness,
    badgeScale: TOPFISH_DEFAULTS.badgeScale,
    logoScale: TOPFISH_DEFAULTS.logoScale,
+   isPromo: false,
+   promoPrice: '',
+   oldPrice: '',
+   emoji: '',
+   emojiPosition: 'price',
 }
 
 // Отрисовка оборотной стороны ценника на Canvas (крупный код товара для весов)
@@ -559,9 +650,10 @@ export async function drawTagBackToCanvas(
    ctx.textBaseline = 'bottom'
    ctx.fillText('ТОПФИШ', 48, baseH - 42)
 
-   if (tag.price) {
+   const backPrices = getEffectivePrices(tag)
+   if (backPrices.mainPrice) {
       const cleanWeight = formatWeightText(tag.weight)
-      const priceStr = `${tag.price} ${tag.currency || '₽'}${cleanWeight ? ' / ' + cleanWeight : ''}`
+      const priceStr = `${backPrices.mainPrice} ${tag.currency || '₽'}${cleanWeight ? ' / ' + cleanWeight : ''}`
       ctx.textAlign = 'right'
       ctx.fillStyle = '#1e293b'
       ctx.font = 'bold 34px "Onest", sans-serif'
@@ -1159,6 +1251,244 @@ export async function generatePriceTagsWord(
    return new Blob([mhtml], { type: 'application/msword;charset=utf-8' })
 }
 
+function PriceTagTitleLines({
+   lines,
+   underlineDescription,
+   keyPrefix,
+}: {
+   lines: TitleToken[][]
+   underlineDescription: boolean
+   keyPrefix: string
+}) {
+   return (
+      <div className='tracking-tight'>
+         {lines.map((lineTokens, lineIdx) => (
+            <div key={`${keyPrefix}-l-${lineIdx}`} className='whitespace-nowrap'>
+               {lineTokens.map((token, tIdx) => (
+                  <span key={`${keyPrefix}-t-${tIdx}`}>
+                     {tIdx > 0 ? ' ' : ''}
+                     {token.prefix || ''}
+                     {token.isEmoji ? (
+                        <span
+                           style={{
+                              fontStyle: 'normal',
+                              fontFamily:
+                                 '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif',
+                           }}
+                        >
+                           {token.text}
+                        </span>
+                     ) : (
+                        <span
+                           style={{
+                              textDecoration:
+                                 token.isDesc && underlineDescription
+                                    ? 'underline'
+                                    : 'none',
+                              textUnderlineOffset: '0.08em',
+                              textDecorationThickness: '0.05em',
+                           }}
+                        >
+                           {token.text}
+                        </span>
+                     )}
+                     {token.suffix || ''}
+                  </span>
+               ))}
+            </div>
+         ))}
+      </div>
+   )
+}
+
+function PriceTagPriceBlock({
+   tag,
+   priceFontSize,
+   weightFontSize,
+   priceOffsetX,
+   priceOffsetY,
+   weightOffsetX,
+   weightOffsetY,
+   weightBrightness,
+   toUnit,
+   rightPaddingPercent,
+}: {
+   tag: PriceTagItem
+   priceFontSize: number
+   weightFontSize: number
+   priceOffsetX: number
+   priceOffsetY: number
+   weightOffsetX: number
+   weightOffsetY: number
+   weightBrightness: number
+   toUnit: (px: number) => string
+   rightPaddingPercent: string
+}) {
+   const {
+      isPromoActive,
+      mainPrice: effectiveMainPrice,
+      crossedOldPrice: cleanOldPrice,
+   } = getEffectivePrices(tag)
+   const cleanWeight = formatWeightText(tag.weight)
+   const curr = (tag.currency || '₽').trim() || '₽'
+   const priceEmoji =
+      tag.emoji && (tag.emojiPosition || 'price') === 'price' ? tag.emoji : ''
+   const weightStyles = getWeightColors(weightBrightness, false)
+
+   const oldPriceSize = computePromoOldPriceFontSize(cleanOldPrice, priceFontSize)
+   const arrowW = Math.round(oldPriceSize * 0.56)
+   const arrowH = Math.round(oldPriceSize * 0.86)
+   const extraWeightX = weightOffsetX - TOPFISH_DEFAULTS.weightOffsetX
+   const extraWeightY = weightOffsetY - TOPFISH_DEFAULTS.weightOffsetY
+
+   return (
+      <div
+         className='absolute inset-x-0 bottom-0 top-[12%] flex items-center justify-end pointer-events-none'
+         style={{ paddingRight: rightPaddingPercent }}
+      >
+         <div
+            className={`flex ${isPromoActive ? 'items-center' : 'items-start'} justify-end`}
+            style={{
+               gap: isPromoActive ? toUnit(20) : undefined,
+               transform: `translate(${toUnit(priceOffsetX)}, ${toUnit(priceOffsetY)})`,
+            }}
+         >
+            {priceEmoji && (
+               <span
+                  className='leading-none select-none self-center shrink-0'
+                  style={{
+                     fontSize: toUnit(Math.round(priceFontSize * 0.48)),
+                     marginRight: isPromoActive ? toUnit(-4) : toUnit(12),
+                     fontFamily:
+                        '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif',
+                  }}
+               >
+                  {priceEmoji}
+               </span>
+            )}
+
+            {/* Главная цена */}
+            <div
+               className='flex items-baseline font-black tracking-tight select-none'
+               style={{
+                  fontFamily: '"Onest", sans-serif',
+                  fontSize: toUnit(priceFontSize),
+                  color: isPromoActive ? PROMO_CORAL_COLOR : '#ffffff',
+                  lineHeight: 1,
+               }}
+            >
+               <span>{effectiveMainPrice || '0'}</span>
+               <span style={{ marginLeft: isPromoActive ? '0.11em' : '0.14em' }}>
+                  {curr}
+               </span>
+            </div>
+
+            {isPromoActive ? (
+               /* Правый акционный стек: старая цена (зачеркнутая) + стрелка вниз + граммовка */
+               <div
+                  className='flex flex-col items-center justify-center shrink-0 select-none'
+                  style={{
+                     gap: toUnit(10),
+                     transform:
+                        extraWeightX !== 0 || extraWeightY !== 0
+                           ? `translate(${toUnit(extraWeightX)}, ${toUnit(extraWeightY)})`
+                           : undefined,
+                  }}
+               >
+                  {cleanOldPrice && (
+                     <div
+                        className='relative inline-flex items-baseline italic font-bold leading-none'
+                        style={{
+                           fontFamily: '"Onest", sans-serif',
+                           fontSize: toUnit(oldPriceSize),
+                           color: PROMO_OLD_PRICE_COLOR,
+                        }}
+                     >
+                        <span>{cleanOldPrice}</span>
+                        <span style={{ marginLeft: '0.12em' }}>{curr}</span>
+                        <svg
+                           className='absolute inset-0 w-full h-full overflow-visible pointer-events-none'
+                           viewBox='0 0 100 36'
+                           preserveAspectRatio='none'
+                        >
+                           <line
+                              x1='-3'
+                              y1='28'
+                              x2='103'
+                              y2='7'
+                              stroke={PROMO_OLD_PRICE_COLOR}
+                              strokeWidth='3.2'
+                              strokeLinecap='round'
+                           />
+                        </svg>
+                     </div>
+                  )}
+
+                  <div
+                     className='flex items-center justify-center'
+                     style={{ gap: toUnit(12) }}
+                  >
+                     <svg
+                        viewBox='0 0 28 44'
+                        fill='none'
+                        style={{
+                           width: toUnit(arrowW),
+                           height: toUnit(arrowH),
+                        }}
+                     >
+                        <path
+                           d='M14 3V39M4 28L14 39L24 28'
+                           stroke={PROMO_CORAL_COLOR}
+                           strokeWidth='5.4'
+                           strokeLinecap='round'
+                           strokeLinejoin='round'
+                        />
+                     </svg>
+
+                     {cleanWeight && (
+                        <div
+                           className='rounded-full italic tracking-wide flex items-center justify-center shrink-0'
+                           style={{
+                              fontSize: toUnit(weightFontSize),
+                              lineHeight: 1.1,
+                              fontFamily: '"Onest", sans-serif',
+                              fontWeight: weightStyles.fontWeight,
+                              color: weightStyles.color,
+                              border: `1px solid ${weightStyles.borderColor}`,
+                              padding: `${toUnit(Math.round(weightFontSize * 0.18))} ${toUnit(Math.round(weightFontSize * 0.52))}`,
+                           }}
+                        >
+                           {cleanWeight}
+                        </div>
+                     )}
+                  </div>
+               </div>
+            ) : (
+               /* Обычная граммовка */
+               cleanWeight && (
+                  <div
+                     className='-mt-0.5 rounded-full italic tracking-wide flex items-center justify-center shrink-0 select-none'
+                     style={{
+                        marginLeft: toUnit(26),
+                        fontSize: toUnit(weightFontSize),
+                        lineHeight: 1.1,
+                        fontFamily: '"Onest", sans-serif',
+                        fontWeight: weightStyles.fontWeight,
+                        color: weightStyles.color,
+                        border: `1px solid ${weightStyles.borderColor}`,
+                        padding: `${toUnit(Math.round(weightFontSize * 0.18))} ${toUnit(Math.round(weightFontSize * 0.52))}`,
+                        transform: `translate(${toUnit(weightOffsetX)}, ${toUnit(weightOffsetY)})`,
+                     }}
+                  >
+                     {cleanWeight}
+                  </div>
+               )
+            )}
+         </div>
+      </div>
+   )
+}
+
 function PriceTagMiniPreview({
    tag,
    side = 'front',
@@ -1252,7 +1582,7 @@ function PriceTagMiniPreview({
                   style={{ fontSize: '3.8cqi' }}
                >
                   <span>
-                     {tag.price} {tag.currency || '₽'}
+                     {getEffectivePrices(tag).mainPrice} {tag.currency || '₽'}
                   </span>
                   {cleanWeight && (
                      <span className='text-slate-500 font-semibold ml-1'>
@@ -1265,10 +1595,19 @@ function PriceTagMiniPreview({
       )
    }
 
-   const itemLayout = computeDynamicTitleLayout(tag.title, tag.description)
+   const titleEmoji = tag.emoji && tag.emojiPosition === 'title' ? tag.emoji : ''
+   const itemLayout = computeDynamicTitleLayout(
+      tag.title,
+      tag.description,
+      titleEmoji
+   )
    const itemTitleFontSize = tag.titleFontSize || itemLayout.fontSize
    const itemPriceFontSize =
-      tag.priceFontSize || computeDynamicPriceFontSize(tag.price)
+      tag.priceFontSize ||
+      computeDynamicPriceFontSize(
+         getEffectivePrices(tag).mainPrice,
+         Boolean(tag.isPromo)
+      )
    const itemWeightFontSize =
       tag.weightFontSize || TOPFISH_DEFAULTS.weightFontSize
    const itemTitleOffsetX =
@@ -1301,7 +1640,6 @@ function PriceTagMiniPreview({
          : TOPFISH_DEFAULTS.weightBrightness
    const itemBadgeScale = tag.badgeScale || TOPFISH_DEFAULTS.badgeScale
    const itemLogoScale = tag.logoScale || TOPFISH_DEFAULTS.logoScale
-   const weightStyles = getWeightColors(itemWeightBrightness, false)
 
    return (
       <div
@@ -1331,78 +1669,27 @@ function PriceTagMiniPreview({
                overflowWrap: 'normal',
             }}
          >
-            <div className='tracking-tight'>
-               {itemLayout.lines.map((lineTokens, lineIdx) => (
-                  <div key={`mp-l-${lineIdx}`} className='whitespace-nowrap'>
-                     {lineTokens.map((token, tIdx) => (
-                        <span key={`mp-t-${tIdx}`}>
-                           {tIdx > 0 ? ' ' : ''}
-                           {token.prefix || ''}
-                           <span
-                              style={{
-                                 textDecoration:
-                                    token.isDesc && tag.underlineDescription
-                                       ? 'underline'
-                                       : 'none',
-                                 textUnderlineOffset: '0.08em',
-                                 textDecorationThickness: '0.05em',
-                              }}
-                           >
-                              {token.text}
-                           </span>
-                           {token.suffix || ''}
-                        </span>
-                     ))}
-                  </div>
-               ))}
-            </div>
+            <PriceTagTitleLines
+               lines={itemLayout.lines}
+               underlineDescription={tag.underlineDescription}
+               keyPrefix='mp'
+            />
          </div>
 
-         <div
-            className='absolute inset-x-0 bottom-0 top-[12%] flex items-center justify-end pointer-events-none'
-            style={{
-               paddingRight: cleanWeight ? '1.4%' : '3.5%',
-            }}
-         >
-            <div
-               className='flex items-start justify-end'
-               style={{
-                  transform: `translate(${pxToCqi(itemPriceOffsetX)}, ${pxToCqi(itemPriceOffsetY)})`,
-               }}
-            >
-               <div
-                  className='flex items-baseline text-white font-black'
-                  style={{
-                     fontFamily: '"Onest", sans-serif',
-                     fontSize: pxToCqi(itemPriceFontSize),
-                     lineHeight: 1,
-                  }}
-               >
-                  <span>{tag.price || '0'}</span>
-                  <span style={{ marginLeft: '0.14em' }}>
-                     {tag.currency || '₽'}
-                  </span>
-               </div>
-
-               {cleanWeight && (
-                  <div
-                     className='ml-1 -mt-0.5 rounded-full italic tracking-wide flex items-center justify-center shrink-0'
-                     style={{
-                        fontSize: pxToCqi(itemWeightFontSize),
-                        lineHeight: 1.1,
-                        fontFamily: '"Onest", sans-serif',
-                        fontWeight: weightStyles.fontWeight,
-                        color: weightStyles.color,
-                        border: `1px solid ${weightStyles.borderColor}`,
-                        padding: `${pxToCqi(Math.round(itemWeightFontSize * 0.18))} ${pxToCqi(Math.round(itemWeightFontSize * 0.52))}`,
-                        transform: `translate(${pxToCqi(itemWeightOffsetX)}, ${pxToCqi(itemWeightOffsetY)})`,
-                     }}
-                  >
-                     {cleanWeight}
-                  </div>
-               )}
-            </div>
-         </div>
+         <PriceTagPriceBlock
+            tag={tag}
+            priceFontSize={itemPriceFontSize}
+            weightFontSize={itemWeightFontSize}
+            priceOffsetX={itemPriceOffsetX}
+            priceOffsetY={itemPriceOffsetY}
+            weightOffsetX={itemWeightOffsetX}
+            weightOffsetY={itemWeightOffsetY}
+            weightBrightness={itemWeightBrightness}
+            toUnit={pxToCqi}
+            rightPaddingPercent={
+               tag.isPromo ? '2.4%' : cleanWeight ? '1.4%' : '3.5%'
+            }
+         />
 
          <div
             className='absolute left-0 bottom-0 flex items-center justify-center font-black origin-bottom-left'
@@ -1586,8 +1873,21 @@ export default function PriceTagsTab() {
 
    // Эффективный лейаут названия с оптическим вертикальным балансом
    const effectiveTitleLayout = useMemo(() => {
-      return computeDynamicTitleLayout(currentTag.title, currentTag.description)
-   }, [currentTag.title, currentTag.description])
+      const titleEmoji =
+         currentTag.emoji && currentTag.emojiPosition === 'title'
+            ? currentTag.emoji
+            : ''
+      return computeDynamicTitleLayout(
+         currentTag.title,
+         currentTag.description,
+         titleEmoji
+      )
+   }, [
+      currentTag.title,
+      currentTag.description,
+      currentTag.emoji,
+      currentTag.emojiPosition,
+   ])
 
    // Эффективный размер названия (px на базе 1024x614) - строго естественные пропорции (1:1)
    const effectiveTitleFontSize = useMemo(() => {
@@ -1607,11 +1907,18 @@ export default function PriceTagsTab() {
 
    // Эффективный размер цены (px на базе 1024x614)
    const effectivePriceFontSize = useMemo(() => {
+      const { mainPrice, isPromoActive } = getEffectivePrices(currentTag)
       return (
          currentTag.priceFontSize ||
-         computeDynamicPriceFontSize(currentTag.price)
+         computeDynamicPriceFontSize(mainPrice, isPromoActive)
       )
-   }, [currentTag.priceFontSize, currentTag.price])
+   }, [
+      currentTag.priceFontSize,
+      currentTag.price,
+      currentTag.promoPrice,
+      currentTag.oldPrice,
+      currentTag.isPromo,
+   ])
 
    // Эффективный размер веса (px)
    const effectiveWeightFontSize = useMemo(() => {
@@ -1830,7 +2137,13 @@ export default function PriceTagsTab() {
       ctx.save()
       const titleText = (tag.title || '').trim().toUpperCase()
       const descText = (tag.description || '').trim().toUpperCase()
-      const titleLayout = computeDynamicTitleLayout(titleText, descText)
+      const titleEmoji =
+         tag.emoji && tag.emojiPosition === 'title' ? tag.emoji : ''
+      const titleLayout = computeDynamicTitleLayout(
+         titleText,
+         descText,
+         titleEmoji
+      )
 
       let fontSize =
          tag.titleFontSize || titleLayout.fontSize
@@ -1844,8 +2157,10 @@ export default function PriceTagsTab() {
             ? tag.titleOffsetX
             : TOPFISH_DEFAULTS.titleOffsetX
       const fontStyle = tag.isItalic ? 'italic ' : ''
+      const baseTitleFont = `${fontStyle}700 ${fontSize}px "Onest", sans-serif`
+      const emojiTitleFont = `${Math.round(fontSize * 0.92)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`
       // Вес 700 (Bold) - более изящный и точный, строго Onest
-      ctx.font = `${fontStyle}700 ${fontSize}px "Onest", sans-serif`
+      ctx.font = baseTitleFont
       ctx.fillStyle = '#ffffff'
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
@@ -1860,47 +2175,65 @@ export default function PriceTagsTab() {
          let x = startX
          lineTokens.forEach((token) => {
             if (token.prefix) {
+               ctx.font = baseTitleFont
                ctx.fillText(token.prefix, x, currentY)
                x += ctx.measureText(token.prefix).width
             }
             if (token.text) {
-               const w = ctx.measureText(token.text).width
-               ctx.fillText(token.text, x, currentY)
-               if (token.isDesc && tag.underlineDescription) {
-                  ctx.save()
-                  ctx.fillStyle = '#ffffff'
-                  // Линия подчеркивания строго под базовой линией шрифта (вместо 1.05fontSize, улетавшего вниз)
-                  const lineY = currentY + Math.round(fontSize * 0.86)
-                  const lineThickness = Math.max(3, Math.round(fontSize * 0.052))
-                  ctx.fillRect(x, lineY, w, lineThickness)
-                  ctx.restore()
+               if (token.isEmoji) {
+                  ctx.font = emojiTitleFont
+                  const w = ctx.measureText(token.text).width
+                  ctx.fillText(token.text, x, currentY + Math.round(fontSize * 0.04))
+                  x += w
+                  ctx.font = baseTitleFont
+               } else {
+                  ctx.font = baseTitleFont
+                  const w = ctx.measureText(token.text).width
+                  ctx.fillText(token.text, x, currentY)
+                  if (token.isDesc && tag.underlineDescription) {
+                     ctx.save()
+                     ctx.fillStyle = '#ffffff'
+                     // Линия подчеркивания строго под базовой линией шрифта (вместо 1.05fontSize, улетавшего вниз)
+                     const lineY = currentY + Math.round(fontSize * 0.86)
+                     const lineThickness = Math.max(3, Math.round(fontSize * 0.052))
+                     ctx.fillRect(x, lineY, w, lineThickness)
+                     ctx.restore()
+                  }
+                  x += w
                }
-               x += w
             }
             if (token.suffix) {
+               ctx.font = baseTitleFont
                ctx.fillText(token.suffix, x, currentY)
                x += ctx.measureText(token.suffix).width
             }
+            ctx.font = baseTitleFont
             x += ctx.measureText(' ').width
          })
          currentY += lineHeight
       })
       ctx.restore()
 
-            // 6. Отрисовка ЦЕНЫ и ВЕСА
-      // Требование 1: не должно сливаться Рубль (отдельный просчитанный зазор)
-      // Требование 3: 100г. не в скобках, тоньше линия и шрифт
+      // 6. Отрисовка ЦЕНЫ, АКЦИОННОГО БЛОКА И ВЕСА
       ctx.save()
-      const priceVal = (tag.price || '0').trim()
+      const {
+         isPromoActive,
+         mainPrice: priceVal,
+         crossedOldPrice: cleanOldPrice,
+      } = getEffectivePrices(tag)
       const curr = (tag.currency || '₽').trim()
+      const priceEmoji =
+         tag.emoji && (tag.emojiPosition || 'price') === 'price'
+            ? tag.emoji
+            : ''
 
       let priceSize = tag.priceFontSize
       if (!priceSize) {
-         priceSize = computeDynamicPriceFontSize(priceVal)
+         priceSize = computeDynamicPriceFontSize(priceVal, isPromoActive)
       }
 
       ctx.font = `900 ${priceSize}px "Onest", sans-serif`
-      ctx.fillStyle = '#ffffff'
+      ctx.fillStyle = isPromoActive ? PROMO_CORAL_COLOR : '#ffffff'
       ctx.textBaseline = 'middle'
       ctx.textAlign = 'left'
 
@@ -1908,16 +2241,31 @@ export default function PriceTagsTab() {
       const numW = numMetrics.width
 
       // Гарантированный зазор между цифрами и символом ₽ (предотвращает наложение крестовины 4 и бара ₽)
-      const currencyGap = Math.max(16, Math.round(priceSize * 0.12))
+      const currencyGap = Math.max(
+         14,
+         Math.round(priceSize * (isPromoActive ? 0.1 : 0.12))
+      )
       const currMetrics = ctx.measureText(curr)
       const currW = currMetrics.width
       const fullPriceW = numW + currencyGap + currW
+
+      // Опциональный смайл слева от цены
+      const priceEmojiSize = Math.round(priceSize * 0.48)
+      const priceEmojiGap = Math.round(priceSize * 0.08)
+      let priceEmojiW = 0
+      if (priceEmoji) {
+         ctx.save()
+         ctx.font = `${priceEmojiSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`
+         priceEmojiW = ctx.measureText(priceEmoji).width
+         ctx.restore()
+      }
 
       // ВЕС: тонкий шрифт Onest italic 300, серенький, без скобок
       const cleanWeight = formatWeightText(tag.weight)
       const weightFontSize =
          tag.weightFontSize || TOPFISH_DEFAULTS.weightFontSize
       let weightPillW = 0
+      const pillH = Math.round(weightFontSize * 1.45)
       if (cleanWeight) {
          ctx.save()
          ctx.font = `italic 300 ${weightFontSize}px "Onest", sans-serif`
@@ -1926,56 +2274,11 @@ export default function PriceTagsTab() {
          ctx.restore()
       }
 
-      const totalGroupW = fullPriceW + (cleanWeight ? weightPillW + 18 : 0)
-      // Прижатие цены с весом к правому краю (с безопасным отступом при экспорте для резки)
-      const rightMargin = (cleanWeight ? 14 : 36) + sideSafeMarginPx
-      const baseGroupStartX = Math.max(20, baseW - totalGroupW - rightMargin)
-      const priceOffsetX =
-         tag.priceOffsetX !== undefined
-            ? tag.priceOffsetX
-            : TOPFISH_DEFAULTS.priceOffsetX
-      const priceOffsetY =
-         tag.priceOffsetY !== undefined
-            ? tag.priceOffsetY
-            : TOPFISH_DEFAULTS.priceOffsetY
-      const groupStartX = baseGroupStartX + priceOffsetX
-      const basePriceY = titleLayout.dynamicPriceY || 340
-      let priceY = basePriceY + priceOffsetY
-
-      // Гарантированная защита от наложения цены на плашку обработки (Х/К, Г/К, С/С, ВЯЛ):
-      // Полувысота цифр цены от центра (middle) вниз составляет ~0.38 * priceSize
-      const priceHalfH = Math.round(priceSize * 0.38)
-      if (groupStartX < badgeEndX + 24) {
-         // Если группа цены по горизонтали заходит в зону плашки, удерживаем цену строго выше плашки
-         const maxSafePriceY = badgeTop - 14 - priceHalfH
-         if (priceY > maxSafePriceY) {
-            priceY = maxSafePriceY
-         }
-      }
-
-      // Отрисовка цифр
-      ctx.fillText(priceVal, groupStartX, priceY)
-
-      // Отрисовка символа валюты с четким отступом
-      ctx.fillText(curr, groupStartX + numW + currencyGap, priceY)
-
-      // 7. Отрисовка ВЕСА (справа от цены сверху - тонкая серенькая капсула)
-      if (cleanWeight) {
-         const weightOffsetX =
-            tag.weightOffsetX !== undefined
-               ? tag.weightOffsetX
-               : TOPFISH_DEFAULTS.weightOffsetX
-         const weightOffsetY =
-            tag.weightOffsetY !== undefined
-               ? tag.weightOffsetY
-               : TOPFISH_DEFAULTS.weightOffsetY
+      const drawWeightPill = (wx: number, wy: number) => {
          const weightBrightness =
             tag.weightBrightness !== undefined
                ? tag.weightBrightness
                : TOPFISH_DEFAULTS.weightBrightness
-         const weightX = groupStartX + fullPriceW + 16 + weightOffsetX
-         const weightY = priceY - priceSize * 0.28 + weightOffsetY
-
          const weightStyles = getWeightColors(weightBrightness, false)
 
          ctx.save()
@@ -1984,29 +2287,214 @@ export default function PriceTagsTab() {
          ctx.textAlign = 'center'
          ctx.textBaseline = 'middle'
 
-         const pillH = Math.round(weightFontSize * 1.45)
          const pillRadius = Math.round(pillH / 2)
-
-         // Тонкая рамка
          ctx.beginPath()
          ctx.strokeStyle = weightStyles.borderColor
          ctx.lineWidth = (tag.weightBrightness ?? 90) >= 80 ? 1.5 : 1
          if (typeof ctx.roundRect === 'function') {
-            ctx.roundRect(
-               weightX,
-               weightY - pillH / 2,
-               weightPillW,
-               pillH,
-               pillRadius
-            )
+            ctx.roundRect(wx, wy - pillH / 2, weightPillW, pillH, pillRadius)
          } else {
-            ctx.rect(weightX, weightY - pillH / 2, weightPillW, pillH)
+            ctx.rect(wx, wy - pillH / 2, weightPillW, pillH)
          }
          ctx.stroke()
-
-         // Текст без скобок
-         ctx.fillText(cleanWeight, weightX + weightPillW / 2, weightY + 1)
+         ctx.fillText(cleanWeight, wx + weightPillW / 2, wy + 1)
          ctx.restore()
+      }
+
+      const priceOffsetX =
+         tag.priceOffsetX !== undefined
+            ? tag.priceOffsetX
+            : TOPFISH_DEFAULTS.priceOffsetX
+      const priceOffsetY =
+         tag.priceOffsetY !== undefined
+            ? tag.priceOffsetY
+            : TOPFISH_DEFAULTS.priceOffsetY
+      const basePriceY = titleLayout.dynamicPriceY || 340
+
+      if (isPromoActive) {
+         // Акционный блок справа от цены:
+         // Сверху — зачеркнутая старая цена; снизу — красная стрелка вниз + граммовка
+         const oldPriceSize = computePromoOldPriceFontSize(
+            cleanOldPrice,
+            priceSize
+         )
+         let oldTotalW = 0
+         let oldNumW = 0
+         let oldCurrGap = 0
+         if (cleanOldPrice) {
+            ctx.save()
+            ctx.font = `italic 700 ${oldPriceSize}px "Onest", sans-serif`
+            oldNumW = ctx.measureText(cleanOldPrice).width
+            oldCurrGap = Math.max(5, Math.round(oldPriceSize * 0.1))
+            const oldCurrW = ctx.measureText(curr).width
+            oldTotalW = oldNumW + oldCurrGap + oldCurrW
+            ctx.restore()
+         }
+
+         const arrowW = Math.round(oldPriceSize * 0.56)
+         const arrowH = Math.round(oldPriceSize * 0.86)
+         const arrowWeightGap = 12
+         const bottomRowW =
+            arrowW + (cleanWeight ? arrowWeightGap + weightPillW : 0)
+         const rightColW = Math.max(oldTotalW, bottomRowW)
+         const gapBeforeRightCol = 20
+
+         const totalGroupW =
+            (priceEmoji ? priceEmojiW + priceEmojiGap : 0) +
+            fullPriceW +
+            gapBeforeRightCol +
+            rightColW
+         const rightMargin = 26 + sideSafeMarginPx
+         const baseGroupStartX = Math.max(20, baseW - totalGroupW - rightMargin)
+         const groupStartX = baseGroupStartX + priceOffsetX
+         let priceY = basePriceY + priceOffsetY
+
+         const priceHalfH = Math.round(priceSize * 0.38)
+         if (groupStartX < badgeEndX + 24) {
+            const maxSafePriceY = badgeTop - 14 - priceHalfH
+            if (priceY > maxSafePriceY) {
+               priceY = maxSafePriceY
+            }
+         }
+
+         let cursorX = groupStartX
+         if (priceEmoji) {
+            ctx.save()
+            ctx.font = `${priceEmojiSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`
+            ctx.fillText(priceEmoji, cursorX, priceY)
+            ctx.restore()
+            cursorX += priceEmojiW + priceEmojiGap
+         }
+
+         // Главная акционная цена (кораллово-красная)
+         ctx.font = `900 ${priceSize}px "Onest", sans-serif`
+         ctx.fillStyle = PROMO_CORAL_COLOR
+         ctx.fillText(priceVal, cursorX, priceY)
+         ctx.fillText(curr, cursorX + numW + currencyGap, priceY)
+
+         // Правый стек: старая цена (зачёркнутая) + стрелка вниз + граммовка
+         const extraWeightX =
+            tag.weightOffsetX !== undefined
+               ? tag.weightOffsetX - TOPFISH_DEFAULTS.weightOffsetX
+               : 0
+         const extraWeightY =
+            tag.weightOffsetY !== undefined
+               ? tag.weightOffsetY - TOPFISH_DEFAULTS.weightOffsetY
+               : 0
+
+         const colX = cursorX + fullPriceW + gapBeforeRightCol + extraWeightX
+         const colRowGap = 12
+         const oldRowH = cleanOldPrice ? Math.round(oldPriceSize * 0.92) : 0
+         const botRowH = Math.max(arrowH, cleanWeight ? pillH : 0)
+         const colTotalH =
+            oldRowH + (cleanOldPrice ? colRowGap : 0) + botRowH
+         const colTopY = priceY - colTotalH / 2 + extraWeightY
+
+         if (cleanOldPrice) {
+            const oldX = colX + (rightColW - oldTotalW) / 2
+            const oldY = colTopY + oldRowH / 2
+            ctx.save()
+            ctx.font = `italic 700 ${oldPriceSize}px "Onest", sans-serif`
+            ctx.fillStyle = PROMO_OLD_PRICE_COLOR
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(cleanOldPrice, oldX, oldY)
+            ctx.fillText(curr, oldX + oldNumW + oldCurrGap, oldY)
+
+            // Диагональное перечёркивание снизу-слева направо-вверх
+            ctx.strokeStyle = PROMO_OLD_PRICE_COLOR
+            ctx.lineWidth = Math.max(2.5, Math.round(oldPriceSize * 0.08))
+            ctx.lineCap = 'round'
+            ctx.beginPath()
+            ctx.moveTo(oldX - 4, oldY + oldPriceSize * 0.28)
+            ctx.lineTo(oldX + oldTotalW + 4, oldY - oldPriceSize * 0.34)
+            ctx.stroke()
+            ctx.restore()
+         }
+
+         const botCenterY =
+            colTopY + (cleanOldPrice ? oldRowH + colRowGap : 0) + botRowH / 2
+         const botStartX = colX + (rightColW - bottomRowW) / 2
+
+         // Кораллово-красная стрелка вниз
+         const arrowCenterX = botStartX + arrowW / 2
+         const arrowStroke = Math.max(4, Math.round(arrowW * 0.23))
+         const arrowTopY = botCenterY - arrowH / 2 + arrowStroke / 2
+         const arrowBotY = botCenterY + arrowH / 2 - arrowStroke / 2
+         ctx.save()
+         ctx.strokeStyle = PROMO_CORAL_COLOR
+         ctx.lineWidth = arrowStroke
+         ctx.lineCap = 'round'
+         ctx.lineJoin = 'round'
+         ctx.beginPath()
+         ctx.moveTo(arrowCenterX, arrowTopY)
+         ctx.lineTo(arrowCenterX, arrowBotY)
+         ctx.moveTo(
+            arrowCenterX - arrowW / 2 + arrowStroke / 2,
+            arrowBotY - arrowW * 0.44
+         )
+         ctx.lineTo(arrowCenterX, arrowBotY)
+         ctx.lineTo(
+            arrowCenterX + arrowW / 2 - arrowStroke / 2,
+            arrowBotY - arrowW * 0.44
+         )
+         ctx.stroke()
+         ctx.restore()
+
+         if (cleanWeight) {
+            drawWeightPill(botStartX + arrowW + arrowWeightGap, botCenterY)
+         }
+      } else {
+         // Стандартный режим цены
+         const totalGroupW =
+            (priceEmoji ? priceEmojiW + priceEmojiGap : 0) +
+            fullPriceW +
+            (cleanWeight ? weightPillW + 24 : 0)
+         const rightMargin = (cleanWeight ? 14 : 36) + sideSafeMarginPx
+         const baseGroupStartX = Math.max(20, baseW - totalGroupW - rightMargin)
+         const groupStartX = baseGroupStartX + priceOffsetX
+         let priceY = basePriceY + priceOffsetY
+
+         // Гарантированная защита от наложения цены на плашку обработки (Х/К, Г/К, С/С, ВЯЛ)
+         const priceHalfH = Math.round(priceSize * 0.38)
+         if (groupStartX < badgeEndX + 24) {
+            const maxSafePriceY = badgeTop - 14 - priceHalfH
+            if (priceY > maxSafePriceY) {
+               priceY = maxSafePriceY
+            }
+         }
+
+         let cursorX = groupStartX
+         if (priceEmoji) {
+            ctx.save()
+            ctx.font = `${priceEmojiSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`
+            ctx.fillText(priceEmoji, cursorX, priceY)
+            ctx.restore()
+            cursorX += priceEmojiW + priceEmojiGap
+         }
+
+         // Отрисовка цифр
+         ctx.font = `900 ${priceSize}px "Onest", sans-serif`
+         ctx.fillStyle = '#ffffff'
+         ctx.fillText(priceVal, cursorX, priceY)
+
+         // Отрисовка символа валюты с четким отступом
+         ctx.fillText(curr, cursorX + numW + currencyGap, priceY)
+
+         // 7. Отрисовка ВЕСА (справа от цены сверху - тонкая серенькая капсула)
+         if (cleanWeight) {
+            const weightOffsetX =
+               tag.weightOffsetX !== undefined
+                  ? tag.weightOffsetX
+                  : TOPFISH_DEFAULTS.weightOffsetX
+            const weightOffsetY =
+               tag.weightOffsetY !== undefined
+                  ? tag.weightOffsetY
+                  : TOPFISH_DEFAULTS.weightOffsetY
+            const weightX = cursorX + fullPriceW + 22 + weightOffsetX
+            const weightY = priceY - priceSize * 0.28 + weightOffsetY
+            drawWeightPill(weightX, weightY)
+         }
       }
 
       ctx.restore()
@@ -2768,6 +3256,67 @@ export default function PriceTagsTab() {
                                        </div>
                                     </div>
 
+                                    {/* Акция (снижение цены) и смайл */}
+                                    <div className='flex items-center gap-1.5'>
+                                       <button
+                                          type='button'
+                                          onClick={() =>
+                                             updateBatchTag(tag.id, {
+                                                isPromo: !tag.isPromo,
+                                             })
+                                          }
+                                          className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition cursor-pointer shrink-0 ${
+                                             tag.isPromo
+                                                ? 'bg-[#FF4E3A]/10 text-[#FF4E3A] border-[#FF4E3A]/50'
+                                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                                          }`}
+                                          title='Включить режим снижения цены (акция)'
+                                       >
+                                          ↓ Акция
+                                       </button>
+
+                                       {tag.isPromo && (
+                                          <div className='relative flex-1 min-w-0'>
+                                             <input
+                                                type='text'
+                                                inputMode='decimal'
+                                                value={tag.promoPrice || ''}
+                                                onChange={(e) =>
+                                                   updateBatchTag(tag.id, {
+                                                      promoPrice: e.target.value,
+                                                   })
+                                                }
+                                                placeholder='Новая'
+                                                className='w-full pl-2 pr-4 py-1 rounded-lg border border-[#FF4E3A]/50 bg-white focus:border-[#FF4E3A] focus:outline-none text-[11px] font-black text-[#FF4E3A]'
+                                                title='Новая акционная цена'
+                                             />
+                                             <span className='absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-[#FF4E3A]/70 pointer-events-none'>
+                                                ₽
+                                             </span>
+                                          </div>
+                                       )}
+
+                                       <select
+                                          value={tag.emoji || ''}
+                                          onChange={(e) =>
+                                             updateBatchTag(tag.id, {
+                                                emoji: e.target.value,
+                                                emojiPosition:
+                                                   tag.emojiPosition || 'price',
+                                             })
+                                          }
+                                          className='px-1.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 cursor-pointer shrink-0'
+                                          title='Смайл на ценник'
+                                       >
+                                          <option value=''>😊 —</option>
+                                          {TOPFISH_EMOJIS.map((em) => (
+                                             <option key={em.icon} value={em.icon}>
+                                                {em.icon}
+                                             </option>
+                                          ))}
+                                       </select>
+                                    </div>
+
                                     {/* Быстрый выбор вида копчения */}
                                     <div className='grid grid-cols-4 gap-1'>
                                        {(
@@ -3094,7 +3643,9 @@ export default function PriceTagsTab() {
                      <div className='grid grid-cols-1 sm:grid-cols-2 gap-3.5'>
                         <div>
                            <label className='block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5'>
-                              ЦЕНА:
+                              {currentTag.isPromo
+                                 ? 'СТАРАЯ ЦЕНА (БУДЕТ ЗАЧЁРКНУТА):'
+                                 : 'ЦЕНА:'}
                            </label>
                            <div className='relative'>
                               <input
@@ -3107,7 +3658,11 @@ export default function PriceTagsTab() {
                                     }))
                                  }
                                  placeholder='3333'
-                                 className='w-full pl-3.5 pr-8 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 text-slate-900 font-black text-base focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white transition'
+                                 className={`w-full pl-3.5 pr-8 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 font-black text-base focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white transition ${
+                                    currentTag.isPromo
+                                       ? 'text-slate-500 line-through'
+                                       : 'text-slate-900'
+                                 }`}
                                  style={{ fontFamily: '"Onest", sans-serif' }}
                               />
                               <span
@@ -3191,6 +3746,168 @@ export default function PriceTagsTab() {
                                  Без веса
                               </button>
                            )}
+                        </div>
+                     </div>
+
+                     {/* АКЦИОННАЯ ЦЕНА (СНИЖЕНИЕ ЦЕНЫ) */}
+                     <div
+                        className={`p-3.5 rounded-2xl border transition space-y-2.5 ${
+                           currentTag.isPromo
+                              ? 'bg-[#FF4E3A]/5 border-[#FF4E3A]/40'
+                              : 'bg-slate-50/70 border-slate-200/80'
+                        }`}
+                     >
+                        <label className='flex items-center justify-between cursor-pointer'>
+                           <div className='flex items-center gap-2'>
+                              <span
+                                 className='w-6 h-6 rounded-lg flex items-center justify-center font-black text-xs text-white shrink-0'
+                                 style={{
+                                    backgroundColor: currentTag.isPromo
+                                       ? PROMO_CORAL_COLOR
+                                       : '#94a3b8',
+                                 }}
+                              >
+                                 ↓
+                              </span>
+                              <div>
+                                 <span className='block text-xs font-extrabold text-slate-800 uppercase tracking-wider'>
+                                    Акция (снижение цены)
+                                 </span>
+                                 <span className='block text-[10px] text-slate-500'>
+                                    Красная новая цена, зачёркнутая старая и стрелка ↓
+                                 </span>
+                              </div>
+                           </div>
+                           <input
+                              type='checkbox'
+                              checked={Boolean(currentTag.isPromo)}
+                              onChange={(e) => {
+                                 const checked = e.target.checked
+                                 setCurrentTag((prev) => ({
+                                    ...prev,
+                                    isPromo: checked,
+                                 }))
+                              }}
+                              className='rounded text-[#FF4E3A] focus:ring-[#FF4E3A] w-4 h-4 cursor-pointer'
+                           />
+                        </label>
+
+                        {currentTag.isPromo && (
+                           <div className='pt-1'>
+                              <label className='block text-[11px] font-bold text-[#FF4E3A] uppercase tracking-wider mb-1'>
+                                 НОВАЯ ЦЕНА (АКЦИОННАЯ):
+                              </label>
+                              <div className='relative'>
+                                 <input
+                                    type='text'
+                                    value={currentTag.promoPrice || ''}
+                                    onChange={(e) =>
+                                       setCurrentTag((prev) => ({
+                                          ...prev,
+                                          promoPrice: e.target.value,
+                                       }))
+                                    }
+                                    placeholder='2499'
+                                    className='w-full pl-3.5 pr-8 py-2 rounded-xl border border-[#FF4E3A]/50 bg-white text-[#FF4E3A] font-black text-base focus:outline-none focus:ring-2 focus:ring-[#FF4E3A] transition'
+                                    style={{ fontFamily: '"Onest", sans-serif' }}
+                                 />
+                                 <span
+                                    className='absolute right-3 top-2 text-base font-black text-[#FF4E3A]/70'
+                                    style={{ fontFamily: '"Onest", sans-serif' }}
+                                 >
+                                    {currentTag.currency}
+                                 </span>
+                              </div>
+                           </div>
+                        )}
+                     </div>
+
+                     {/* СМАЙЛЫ ДЛЯ ЦЕННИКА */}
+                     <div className='pt-2 border-t border-slate-100 space-y-2'>
+                        <div className='flex items-center justify-between'>
+                           <label className='text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5'>
+                              <Sparkles className='w-3.5 h-3.5 text-amber-500' />
+                              <span>Смайл-акцент:</span>
+                           </label>
+                           {currentTag.emoji && (
+                              <div className='inline-flex rounded-lg bg-slate-100 p-0.5 text-[10px] font-bold'>
+                                 <button
+                                    type='button'
+                                    onClick={() =>
+                                       setCurrentTag((prev) => ({
+                                          ...prev,
+                                          emojiPosition: 'price',
+                                       }))
+                                    }
+                                    className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
+                                       (currentTag.emojiPosition || 'price') ===
+                                       'price'
+                                          ? 'bg-white text-slate-900 shadow-2xs'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                    }`}
+                                 >
+                                    Возле цены
+                                 </button>
+                                 <button
+                                    type='button'
+                                    onClick={() =>
+                                       setCurrentTag((prev) => ({
+                                          ...prev,
+                                          emojiPosition: 'title',
+                                       }))
+                                    }
+                                    className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
+                                       currentTag.emojiPosition === 'title'
+                                          ? 'bg-white text-slate-900 shadow-2xs'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                    }`}
+                                 >
+                                    В названии
+                                 </button>
+                              </div>
+                           )}
+                        </div>
+
+                        <div className='flex flex-wrap items-center gap-1.5'>
+                           <button
+                              type='button'
+                              onClick={() =>
+                                 setCurrentTag((prev) => ({
+                                    ...prev,
+                                    emoji: '',
+                                 }))
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                                 !currentTag.emoji
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                              }`}
+                           >
+                              Без
+                           </button>
+                           {TOPFISH_EMOJIS.map((em) => (
+                              <button
+                                 key={em.icon}
+                                 type='button'
+                                 onClick={() =>
+                                    setCurrentTag((prev) => ({
+                                       ...prev,
+                                       emoji:
+                                          prev.emoji === em.icon ? '' : em.icon,
+                                       emojiPosition:
+                                          prev.emojiPosition || 'price',
+                                    }))
+                                 }
+                                 className={`w-8 h-8 rounded-lg text-base flex items-center justify-center border transition cursor-pointer ${
+                                    currentTag.emoji === em.icon
+                                       ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-400/30 scale-105'
+                                       : 'bg-white border-slate-200 hover:bg-slate-50'
+                                 }`}
+                                 title={em.label}
+                              >
+                                 {em.icon}
+                              </button>
+                           ))}
                         </div>
                      </div>
 
@@ -3449,103 +4166,54 @@ export default function PriceTagsTab() {
                                     overflowWrap: 'normal',
                                  }}
                               >
-                                 <div className='tracking-tight'>
-                                    {effectiveTitleLayout.lines.map((lineTokens, lineIdx) => (
-                                       <div key={`lp-l-${lineIdx}`} className='whitespace-nowrap'>
-                                          {lineTokens.map((token, tIdx) => (
-                                             <span key={`lp-t-${tIdx}`}>
-                                                {tIdx > 0 ? ' ' : ''}
-                                                {token.prefix || ''}
-                                                <span
-                                                   style={{
-                                                      textDecoration:
-                                                         token.isDesc && currentTag.underlineDescription
-                                                            ? 'underline'
-                                                            : 'none',
-                                                      textUnderlineOffset: '0.08em',
-                                                      textDecorationThickness: '0.05em',
-                                                   }}
-                                                >
-                                                   {token.text}
-                                                </span>
-                                                {token.suffix || ''}
-                                             </span>
-                                          ))}
-                                       </div>
-                                    ))}
-                                 </div>
+                                 <PriceTagTitleLines
+                                    lines={effectiveTitleLayout.lines}
+                                    underlineDescription={
+                                       currentTag.underlineDescription
+                                    }
+                                    keyPrefix='lp'
+                                 />
                               </div>
 
-                              {/* 2. ЦЕНА И ВЕС СПРАВА */}
-                              <div
-                                 className='absolute inset-x-0 bottom-0 top-[12%] flex items-center justify-end pointer-events-none'
-                                 style={{
-                                    paddingRight: cleanWeightText
-                                       ? '1.4%'
-                                       : '3.5%',
-                                 }}
-                              >
-                                 <div
-                                    className='flex items-start justify-end pointer-events-auto'
-                                    style={{
-                                       transform: `translate(${pxToCqi(currentTag.priceOffsetX !== undefined ? currentTag.priceOffsetX : TOPFISH_DEFAULTS.priceOffsetX)}, ${pxToCqi(currentTag.priceOffsetY !== undefined ? currentTag.priceOffsetY : TOPFISH_DEFAULTS.priceOffsetY)})`,
-                                    }}
-                                 >
-                                    {/* Блок цены */}
-                                    <div
-                                       className='flex items-baseline text-white font-black px-2 py-0.5 select-none'
-                                       style={{
-                                          fontFamily: '"Onest", sans-serif',
-                                          fontSize: pxToCqi(
-                                             effectivePriceFontSize
-                                          ),
-                                          lineHeight: 1,
-                                       }}
-                                    >
-                                       <span>{currentTag.price || '0'}</span>
-                                       <span
-                                          style={{
-                                             marginLeft: '0.14em',
-                                          }}
-                                       >
-                                          {currentTag.currency || '₽'}
-                                       </span>
-                                    </div>
-
-                                    {/* ВЕС СПРАВА ОТ ЦЕНЫ СВЕРХУ - КАПСУЛА */}
-                                    {cleanWeightText &&
-                                       (() => {
-                                          const weightStyles = getWeightColors(
-                                             currentTag.weightBrightness !==
-                                                undefined
-                                                ? currentTag.weightBrightness
-                                                : TOPFISH_DEFAULTS.weightBrightness,
-                                             false
-                                          )
-                                          return (
-                                             <div
-                                                className='ml-1.5 sm:ml-2.5 -mt-0.5 sm:-mt-1 rounded-full italic tracking-wide flex items-center justify-center shrink-0 select-none'
-                                                style={{
-                                                   fontSize: pxToCqi(
-                                                      effectiveWeightFontSize
-                                                   ),
-                                                   lineHeight: 1.1,
-                                                   fontFamily:
-                                                      '"Onest", sans-serif',
-                                                   fontWeight:
-                                                      weightStyles.fontWeight,
-                                                   color: weightStyles.color,
-                                                   border: `1px solid ${weightStyles.borderColor}`,
-                                                   padding: `${pxToCqi(Math.round(effectiveWeightFontSize * 0.18))} ${pxToCqi(Math.round(effectiveWeightFontSize * 0.52))}`,
-                                                   transform: `translate(${pxToCqi(currentTag.weightOffsetX !== undefined ? currentTag.weightOffsetX : TOPFISH_DEFAULTS.weightOffsetX)}, ${pxToCqi(currentTag.weightOffsetY !== undefined ? currentTag.weightOffsetY : TOPFISH_DEFAULTS.weightOffsetY)})`,
-                                                }}
-                                             >
-                                                {cleanWeightText}
-                                             </div>
-                                          )
-                                       })()}
-                                 </div>
-                              </div>
+                              {/* 2. ЦЕНА, АКЦИЯ И ВЕС СПРАВА */}
+                              <PriceTagPriceBlock
+                                 tag={currentTag}
+                                 priceFontSize={effectivePriceFontSize}
+                                 weightFontSize={effectiveWeightFontSize}
+                                 priceOffsetX={
+                                    currentTag.priceOffsetX !== undefined
+                                       ? currentTag.priceOffsetX
+                                       : TOPFISH_DEFAULTS.priceOffsetX
+                                 }
+                                 priceOffsetY={
+                                    currentTag.priceOffsetY !== undefined
+                                       ? currentTag.priceOffsetY
+                                       : TOPFISH_DEFAULTS.priceOffsetY
+                                 }
+                                 weightOffsetX={
+                                    currentTag.weightOffsetX !== undefined
+                                       ? currentTag.weightOffsetX
+                                       : TOPFISH_DEFAULTS.weightOffsetX
+                                 }
+                                 weightOffsetY={
+                                    currentTag.weightOffsetY !== undefined
+                                       ? currentTag.weightOffsetY
+                                       : TOPFISH_DEFAULTS.weightOffsetY
+                                 }
+                                 weightBrightness={
+                                    currentTag.weightBrightness !== undefined
+                                       ? currentTag.weightBrightness
+                                       : TOPFISH_DEFAULTS.weightBrightness
+                                 }
+                                 toUnit={pxToCqi}
+                                 rightPaddingPercent={
+                                    currentTag.isPromo
+                                       ? '2.4%'
+                                       : cleanWeightText
+                                         ? '1.4%'
+                                         : '3.5%'
+                                 }
+                              />
 
                               {/* 3. ШИЛЬДИК ОБРАБОТКИ В ЛЕВОМ НИЖНЕМ УГЛУ */}
                               <div
@@ -3662,7 +4330,7 @@ export default function PriceTagsTab() {
                                     style={{ fontSize: '3.4cqi' }}
                                  >
                                     <span>
-                                       {currentTag.price}{' '}
+                                       {getEffectivePrices(currentTag).mainPrice}{' '}
                                        {currentTag.currency || '₽'}
                                     </span>
                                     {cleanWeightText && (
@@ -3820,19 +4488,25 @@ export default function PriceTagsTab() {
                                   : `/textures/${tag.textureMode}.jpg`
 
                         const cleanItemWeight = formatWeightText(tag.weight)
+                        const titleEmoji =
+                           tag.emoji && tag.emojiPosition === 'title'
+                              ? tag.emoji
+                              : ''
                         const itemLayout = computeDynamicTitleLayout(
                            tag.title,
-                           tag.description
+                           tag.description,
+                           titleEmoji
                         )
                         const itemTitleFontSize =
                            tag.titleFontSize || itemLayout.fontSize
                         const itemTitleTopPercent =
                            itemLayout.dynamicTitleTopPercent
-                        const itemPriceTopPercent =
-                           itemLayout.dynamicPriceTopPercent
                         const itemPriceFontSize =
                            tag.priceFontSize ||
-                           computeDynamicPriceFontSize(tag.price)
+                           computeDynamicPriceFontSize(
+                              getEffectivePrices(tag).mainPrice,
+                              Boolean(tag.isPromo)
+                           )
                         const itemWeightFontSize =
                            tag.weightFontSize || TOPFISH_DEFAULTS.weightFontSize
                         const itemTitleOffsetX =
@@ -3905,89 +4579,34 @@ export default function PriceTagsTab() {
                                        overflowWrap: 'normal',
                                     }}
                                  >
-                                    <div className='tracking-tight'>
-                                       {itemLayout.lines.map((lineTokens, lineIdx) => (
-                                          <div key={`q-l-${lineIdx}`} className='whitespace-nowrap'>
-                                             {lineTokens.map((token, tIdx) => (
-                                                <span key={`q-t-${tIdx}`}>
-                                                   {tIdx > 0 ? ' ' : ''}
-                                                   {token.prefix || ''}
-                                                   <span
-                                                      style={{
-                                                         textDecoration:
-                                                            token.isDesc && tag.underlineDescription
-                                                               ? 'underline'
-                                                               : 'none',
-                                                         textUnderlineOffset: '0.08em',
-                                                         textDecorationThickness: '0.05em',
-                                                      }}
-                                                   >
-                                                      {token.text}
-                                                   </span>
-                                                   {token.suffix || ''}
-                                                </span>
-                                             ))}
-                                          </div>
-                                       ))}
-                                    </div>
+                                    <PriceTagTitleLines
+                                       lines={itemLayout.lines}
+                                       underlineDescription={
+                                          tag.underlineDescription
+                                       }
+                                       keyPrefix={`q-${tag.id}`}
+                                    />
                                  </div>
 
-                                 {/* 2. ЦЕНА И ВЕС СПРАВА */}
-                                 <div
-                                    className='absolute inset-x-0 bottom-0 top-[12%] flex items-center justify-end pointer-events-none'
-                                    style={{
-                                       paddingRight: cleanItemWeight
-                                          ? '1.4%'
-                                          : '3.5%',
-                                    }}
-                                 >
-                                    <div
-                                       className='flex items-start justify-end'
-                                       style={{
-                                          transform: `translate(${pxToCqi(itemPriceOffsetX)}, ${pxToCqi(itemPriceOffsetY)})`,
-                                       }}
-                                    >
-                                       <div
-                                          className='flex items-baseline text-white font-black'
-                                          style={{
-                                             fontFamily: '"Onest", sans-serif',
-                                             fontSize: pxToCqi(itemPriceFontSize),
-                                             lineHeight: 1,
-                                          }}
-                                       >
-                                          <span>{tag.price}</span>
-                                          <span style={{ marginLeft: '0.14em' }}>
-                                             {tag.currency || '₽'}
-                                          </span>
-                                       </div>
-
-                                       {/* ВЕС */}
-                                       {cleanItemWeight &&
-                                          (() => {
-                                             const weightStyles = getWeightColors(
-                                                itemWeightBrightness,
-                                                false
-                                             )
-                                             return (
-                                                <div
-                                                   className='ml-1.5 sm:ml-2 -mt-0.5 sm:-mt-1 rounded-full italic tracking-wide flex items-center justify-center shrink-0'
-                                                   style={{
-                                                      fontSize: pxToCqi(itemWeightFontSize),
-                                                      lineHeight: 1.1,
-                                                      fontFamily: '"Onest", sans-serif',
-                                                      fontWeight: weightStyles.fontWeight,
-                                                      color: weightStyles.color,
-                                                      border: `1px solid ${weightStyles.borderColor}`,
-                                                      padding: `${pxToCqi(Math.round(itemWeightFontSize * 0.18))} ${pxToCqi(Math.round(itemWeightFontSize * 0.52))}`,
-                                                      transform: `translate(${pxToCqi(itemWeightOffsetX)}, ${pxToCqi(itemWeightOffsetY)})`,
-                                                   }}
-                                                >
-                                                   {cleanItemWeight}
-                                                </div>
-                                             )
-                                          })()}
-                                    </div>
-                                 </div>
+                                 {/* 2. ЦЕНА, АКЦИЯ И ВЕС СПРАВА */}
+                                 <PriceTagPriceBlock
+                                    tag={tag}
+                                    priceFontSize={itemPriceFontSize}
+                                    weightFontSize={itemWeightFontSize}
+                                    priceOffsetX={itemPriceOffsetX}
+                                    priceOffsetY={itemPriceOffsetY}
+                                    weightOffsetX={itemWeightOffsetX}
+                                    weightOffsetY={itemWeightOffsetY}
+                                    weightBrightness={itemWeightBrightness}
+                                    toUnit={pxToCqi}
+                                    rightPaddingPercent={
+                                       tag.isPromo
+                                          ? '2.4%'
+                                          : cleanItemWeight
+                                            ? '1.4%'
+                                            : '3.5%'
+                                    }
+                                 />
 
                                  {/* 3. ШИЛЬДИК ОБРАБОТКИ В ЛЕВОМ НИЖНЕМ УГЛУ */}
                                  <div
@@ -4222,9 +4841,16 @@ export default function PriceTagsTab() {
                                        tag.weight
                                     )
                                     const printScale = 0.369 // 100mm / 1024px ≈ 0.369px per base px на листе печати А4
+                                    const toPrintPx = (px: number) =>
+                                       `${Math.round(px * printScale)}px`
+                                    const titleEmoji =
+                                       tag.emoji && tag.emojiPosition === 'title'
+                                          ? tag.emoji
+                                          : ''
                                     const itemLayout = computeDynamicTitleLayout(
                                        tag.title,
-                                       tag.description
+                                       tag.description,
+                                       titleEmoji
                                     )
                                     const printTitleFontSize = Math.round(
                                        (tag.titleFontSize ||
@@ -4232,19 +4858,15 @@ export default function PriceTagsTab() {
                                     )
                                     const printTitleTopPercent =
                                        itemLayout.dynamicTitleTopPercent
-                                    const printPriceTopPercent =
-                                       itemLayout.dynamicPriceTopPercent
-                                    const printPriceFontSize = Math.round(
-                                       (tag.priceFontSize ||
-                                          computeDynamicPriceFontSize(
-                                             tag.price
-                                          )) * printScale
-                                    )
-                                    const printWeightFontSize = Math.round(
-                                       (tag.weightFontSize ||
-                                          TOPFISH_DEFAULTS.weightFontSize) *
-                                          printScale
-                                    )
+                                    const rawPriceFontSize =
+                                       tag.priceFontSize ||
+                                       computeDynamicPriceFontSize(
+                                          getEffectivePrices(tag).mainPrice,
+                                          Boolean(tag.isPromo)
+                                       )
+                                    const rawWeightFontSize =
+                                       tag.weightFontSize ||
+                                       TOPFISH_DEFAULTS.weightFontSize
                                     const printTitleOffsetY = Math.round(
                                        (tag.titleOffsetY !== undefined
                                           ? tag.titleOffsetY
@@ -4257,30 +4879,22 @@ export default function PriceTagsTab() {
                                           : TOPFISH_DEFAULTS.titleOffsetX) *
                                           printScale
                                     )
-                                    const printPriceOffsetY = Math.round(
-                                       (tag.priceOffsetY !== undefined
+                                    const rawPriceOffsetY =
+                                       tag.priceOffsetY !== undefined
                                           ? tag.priceOffsetY
-                                          : TOPFISH_DEFAULTS.priceOffsetY) *
-                                          printScale
-                                    )
-                                    const printPriceOffsetX = Math.round(
-                                       (tag.priceOffsetX !== undefined
+                                          : TOPFISH_DEFAULTS.priceOffsetY
+                                    const rawPriceOffsetX =
+                                       tag.priceOffsetX !== undefined
                                           ? tag.priceOffsetX
-                                          : TOPFISH_DEFAULTS.priceOffsetX) *
-                                          printScale
-                                    )
-                                    const printWeightOffsetY = Math.round(
-                                       (tag.weightOffsetY !== undefined
+                                          : TOPFISH_DEFAULTS.priceOffsetX
+                                    const rawWeightOffsetY =
+                                       tag.weightOffsetY !== undefined
                                           ? tag.weightOffsetY
-                                          : TOPFISH_DEFAULTS.weightOffsetY) *
-                                          printScale
-                                    )
-                                    const printWeightOffsetX = Math.round(
-                                       (tag.weightOffsetX !== undefined
+                                          : TOPFISH_DEFAULTS.weightOffsetY
+                                    const rawWeightOffsetX =
+                                       tag.weightOffsetX !== undefined
                                           ? tag.weightOffsetX
-                                          : TOPFISH_DEFAULTS.weightOffsetX) *
-                                          printScale
-                                    )
+                                          : TOPFISH_DEFAULTS.weightOffsetX
                                     const printWeightBrightness =
                                        tag.weightBrightness !== undefined
                                           ? tag.weightBrightness
@@ -4334,97 +4948,34 @@ export default function PriceTagsTab() {
                                                 overflowWrap: 'normal',
                                              }}
                                           >
-                                             <div className='tracking-tight'>
-                                                {itemLayout.lines.map((lineTokens, lineIdx) => (
-                                                   <div key={`pr-l-${lineIdx}`} style={{ whiteSpace: 'nowrap' }}>
-                                                      {lineTokens.map((token, tIdx) => (
-                                                         <span key={`pr-t-${tIdx}`}>
-                                                            {tIdx > 0 ? ' ' : ''}
-                                                            {token.prefix || ''}
-                                                            <span
-                                                               style={{
-                                                                  textDecoration:
-                                                                     token.isDesc && tag.underlineDescription
-                                                                        ? 'underline'
-                                                                        : 'none',
-                                                                  textUnderlineOffset: '0.08em',
-                                                                  textDecorationThickness: '0.05em',
-                                                               }}
-                                                            >
-                                                               {token.text}
-                                                            </span>
-                                                            {token.suffix || ''}
-                                                         </span>
-                                                      ))}
-                                                   </div>
-                                                ))}
-                                             </div>
+                                             <PriceTagTitleLines
+                                                lines={itemLayout.lines}
+                                                underlineDescription={
+                                                   tag.underlineDescription
+                                                }
+                                                keyPrefix={`pr-${tag.id || tagIdx}`}
+                                             />
                                           </div>
 
-                                          {/* Цена и вес у правого края */}
-                                          <div
-                                             className='absolute inset-x-0 bottom-0 top-[12%] flex items-center justify-end'
-                                             style={{
-                                                paddingRight: cleanItemWeight ? '3%' : '5%',
-                                             }}
-                                          >
-                                             <div
-                                                className='flex items-start justify-end'
-                                                style={{
-                                                   transform: 'translate(' + printPriceOffsetX + 'px, ' + printPriceOffsetY + 'px)',
-                                                }}
-                                             >
-                                                <div
-                                                   className='flex items-baseline font-black tracking-tight'
-                                                   style={{
-                                                      fontSize: printPriceFontSize + 'px',
-                                                      color: isEco ? '#000000' : '#ffffff',
-                                                      fontFamily: '"Onest", sans-serif',
-                                                      lineHeight: 1,
-                                                   }}
-                                                >
-                                                   <span>{tag.price}</span>
-                                                   <span style={{ marginLeft: '0.14em' }}>
-                                                      {tag.currency || '₽'}
-                                                   </span>
-                                                </div>
-
-                                                {/* Вес */}
-                                                {cleanItemWeight &&
-                                                   (() => {
-                                                      const weightStyles = getWeightColors(
-                                                         printWeightBrightness,
-                                                         isEco
-                                                      )
-                                                      return (
-                                                         <div
-                                                            className='ml-1.5 -mt-0.5 rounded-full italic tracking-wide flex items-center justify-center shrink-0'
-                                                            style={{
-                                                               fontSize: printWeightFontSize + 'px',
-                                                               lineHeight: 1.1,
-                                                               fontFamily: '"Onest", sans-serif',
-                                                               fontWeight: weightStyles.fontWeight,
-                                                               color: weightStyles.color,
-                                                               border: '1px solid ' + weightStyles.borderColor,
-                                                               padding:
-                                                                  Math.round(printWeightFontSize * 0.18) +
-                                                                  'px ' +
-                                                                  Math.round(printWeightFontSize * 0.52) +
-                                                                  'px',
-                                                               transform:
-                                                                  'translate(' +
-                                                                  printWeightOffsetX +
-                                                                  'px, ' +
-                                                                  printWeightOffsetY +
-                                                                  'px)',
-                                                            }}
-                                                         >
-                                                            {cleanItemWeight}
-                                                         </div>
-                                                      )
-                                                   })()}
-                                             </div>
-                                          </div>
+                                          {/* Цена, акция и вес у правого края */}
+                                          <PriceTagPriceBlock
+                                             tag={tag}
+                                             priceFontSize={rawPriceFontSize}
+                                             weightFontSize={rawWeightFontSize}
+                                             priceOffsetX={rawPriceOffsetX}
+                                             priceOffsetY={rawPriceOffsetY}
+                                             weightOffsetX={rawWeightOffsetX}
+                                             weightOffsetY={rawWeightOffsetY}
+                                             weightBrightness={printWeightBrightness}
+                                             toUnit={toPrintPx}
+                                             rightPaddingPercent={
+                                                tag.isPromo
+                                                   ? '3.5%'
+                                                   : cleanItemWeight
+                                                     ? '3%'
+                                                     : '5%'
+                                             }
+                                          />
 
                                           {/* Шильдик вида обработки */}
                                           <div
@@ -4602,7 +5153,7 @@ export default function PriceTagsTab() {
                                              </div>
                                              <div className='font-bold text-slate-800'>
                                                 <span>
-                                                   {bTag.price}{' '}
+                                                   {getEffectivePrices(bTag).mainPrice}{' '}
                                                    {bTag.currency || '₽'}
                                                 </span>
                                                 {cleanWeight && (
