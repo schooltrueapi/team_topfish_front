@@ -38,7 +38,7 @@ export default function FreshOutputBanner({
    canTogglePlan,
    onTogglePlan,
 }: FreshOutputBannerProps) {
-   const [isExpanded, setIsExpanded] = useState(true)
+   const [isExpanded, setIsExpanded] = useState(false)
    const [sortMode, setSortMode] = useState<SortMode>('date')
    const [filterMode, setFilterMode] = useState<FilterMode>('all')
    const [hoveredItemId, setHoveredItemId] = useState<string | null>(null)
@@ -129,7 +129,11 @@ export default function FreshOutputBanner({
    return (
       <div className='mb-6 rounded-2xl border border-emerald-200/90 bg-gradient-to-br from-white via-emerald-50/20 to-teal-50/30 shadow-xs overflow-hidden transition-all'>
          {/* Заголовок менюшки-баннера */}
-         <div className='p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-emerald-100'>
+         <div
+            className={`p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+               isExpanded ? 'border-b border-emerald-100' : ''
+            }`}
+         >
             <div className='flex items-center gap-3'>
                <div className='w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center font-bold shadow-md shadow-emerald-600/20 shrink-0'>
                   <Factory className='w-5 h-5' />
