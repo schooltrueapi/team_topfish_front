@@ -664,7 +664,7 @@ export async function drawTagBackToCanvas(
 }
 
 // Генератор PDF документа со строгой сеткой ценников 10см х 6см на листах А4 (8 шт на страницу)
-// без белых межстрочных зазоров, с синими вылетами 1.5 мм слева и справа и точными метками реза
+// без белых межстрочных зазоров, без левого синего отступа (с правым вылетом 1.5 мм) и точными метками реза
 export async function generatePriceTagsPdf(
    tags: PriceTagItem[],
    drawFn: (
@@ -682,7 +682,7 @@ export async function generatePriceTagsPdf(
 ): Promise<Blob> {
    const cardW = 283.465 // 100mm в pt (72 pt / inch * 100mm / 25.4mm)
    const cardH = 170.079 // 60mm в pt
-   const bleedW = 4.252 // 1.5mm внешний синий вылет слева и справа от ценников
+   const bleedW = 4.252 // 1.5mm внешний синий вылет справа от ценников (слева без отступа)
    const colX = [14.173, 297.638] // 5mm и 105mm слева
    const topMarginPt = 34.016 // 12mm сверху листа А4
    const row0Bottom = 841.89 - topMarginPt - cardH
@@ -892,7 +892,7 @@ export async function generatePriceTagsPdf(
       let contentStream = 'q\n'
       const pageXObjects: { name: string; objNum: number }[] = []
 
-      // Для лицевой стороны рисуем синий вылет 1.5 мм слева и справа от ценников и сплошную подложку под рядами
+      // Для лицевой стороны рисуем синий вылет 1.5 мм только справа от ценников (слева край идёт вровень с шильдиком) и сплошную подложку под стыки рядов
       if (!page.isBack && pageSlots.length > 0) {
          const rowsMap = new Map<number, PageSlot[]>()
          for (const slot of pageSlots) {
@@ -905,21 +905,21 @@ export async function generatePriceTagsPdf(
             const firstSlot = slotsInRow[0]
             const lastSlot = slotsInRow[slotsInRow.length - 1]
             const y = rowY[rIdx]
+            const hasAbove = rowsMap.has(rIdx - 1)
+            const hasBelow = rowsMap.has(rIdx + 1)
+            const padBot = hasBelow ? 0.15 : 0
+            const padTop = hasAbove ? 0.15 : 0
             const [lr, lg, lb] = firstSlot.image.leftRgb
             const [rr, rg, rb] = lastSlot.image.rightRgb
 
-            // Левый вылет 1.5 мм синим цветом (слева от левой линии реза и шильдика)
-            const leftBleedX = colX[firstSlot.col] - bleedW
-            contentStream += `q ${lr.toFixed(3)} ${lg.toFixed(3)} ${lb.toFixed(3)} rg ${leftBleedX.toFixed(3)} ${(y - 0.15).toFixed(3)} ${(bleedW + 1.0).toFixed(3)} ${(cardH + 0.3).toFixed(3)} re f Q\n`
-
             // Правый вылет 1.5 мм синим цветом (справа от правой линии реза)
             const rightBleedX = colX[lastSlot.col] + cardW - 1.0
-            contentStream += `q ${rr.toFixed(3)} ${rg.toFixed(3)} ${rb.toFixed(3)} rg ${rightBleedX.toFixed(3)} ${(y - 0.15).toFixed(3)} ${(bleedW + 1.0).toFixed(3)} ${(cardH + 0.3).toFixed(3)} re f Q\n`
+            contentStream += `q ${rr.toFixed(3)} ${rg.toFixed(3)} ${rb.toFixed(3)} rg ${rightBleedX.toFixed(3)} ${(y - padBot).toFixed(3)} ${(bleedW + 1.0).toFixed(3)} ${(cardH + padBot + padTop).toFixed(3)} re f Q\n`
 
-            // Сплошная синяя подложка за рядом, исключающая просвет белой полосы на стыках
+            // Сплошная синяя подложка за рядом (строго от левого края без левого отступа), исключающая просвет на стыках
             const bgStartX = colX[firstSlot.col]
             const bgEndX = colX[lastSlot.col] + cardW
-            contentStream += `q ${lr.toFixed(3)} ${lg.toFixed(3)} ${lb.toFixed(3)} rg ${bgStartX.toFixed(3)} ${(y - 0.15).toFixed(3)} ${(bgEndX - bgStartX).toFixed(3)} ${(cardH + 0.3).toFixed(3)} re f Q\n`
+            contentStream += `q ${lr.toFixed(3)} ${lg.toFixed(3)} ${lb.toFixed(3)} rg ${bgStartX.toFixed(3)} ${(y - padBot).toFixed(3)} ${(bgEndX - bgStartX).toFixed(3)} ${(cardH + padBot + padTop).toFixed(3)} re f Q\n`
          })
       }
 
@@ -983,11 +983,11 @@ export async function generatePriceTagsPdf(
                rightSideTicks.add(`${rightX.toFixed(3)}|${yBottom.toFixed(3)}`)
             })
 
-            const hTickLen = 7.5 // ~2.6 mm в белом поле снаружи вылета
+            const hTickLen = 7.5 // ~2.6 mm в белом поле
             leftSideTicks.forEach((entry) => {
                const [xStr, yStr] = entry.split('|')
-               const bleedStart = Number(xStr) - bleedW
-               contentStream += `${(bleedStart - gapPt - hTickLen).toFixed(3)} ${yStr} m ${(bleedStart - gapPt).toFixed(3)} ${yStr} l S\n`
+               const lx = Number(xStr)
+               contentStream += `${(lx - gapPt - hTickLen).toFixed(3)} ${yStr} m ${(lx - gapPt).toFixed(3)} ${yStr} l S\n`
             })
             rightSideTicks.forEach((entry) => {
                const [xStr, yStr] = entry.split('|')
@@ -1696,12 +1696,12 @@ function PriceTagMiniPreview({
             style={{
                height: '24%',
                minWidth: '26%',
-               paddingLeft: '3.5%',
-               paddingRight: '3.5%',
-               borderTopRightRadius: '22px',
+               paddingLeft: '4.2%',
+               paddingRight: '4.2%',
+               borderTopRightRadius: pxToCqi(42),
                background: `linear-gradient(to right, ${proc.colorStart}, ${proc.colorEnd})`,
                color: '#151b32',
-               fontSize: pxToCqi(Math.round(82 * (itemBadgeScale / 100))),
+               fontSize: pxToCqi(82),
                fontFamily: '"Onest", sans-serif',
                lineHeight: 1,
                transform: `scale(${itemBadgeScale / 100})`,
@@ -4221,19 +4221,12 @@ export default function PriceTagsTab() {
                                  style={{
                                     height: '24%',
                                     minWidth: '26%',
-                                    paddingLeft: '3.5%',
-                                    paddingRight: '3.5%',
-                                    borderTopRightRadius: '32px',
+                                    paddingLeft: '4.2%',
+                                    paddingRight: '4.2%',
+                                    borderTopRightRadius: pxToCqi(42),
                                     background: `linear-gradient(to right, ${currentProcConfig.colorStart}, ${currentProcConfig.colorEnd})`,
                                     color: '#151b32',
-                                    fontSize: pxToCqi(
-                                       Math.round(
-                                          82 *
-                                             ((currentTag.badgeScale ||
-                                                TOPFISH_DEFAULTS.badgeScale) /
-                                                100)
-                                       )
-                                    ),
+                                    fontSize: pxToCqi(82),
                                     fontFamily: '"Onest", sans-serif',
                                     lineHeight: 1,
                                     transform: `scale(${(currentTag.badgeScale || TOPFISH_DEFAULTS.badgeScale) / 100})`,
@@ -4614,16 +4607,12 @@ export default function PriceTagsTab() {
                                     style={{
                                        height: '24%',
                                        minWidth: '26%',
-                                       paddingLeft: '3.5%',
-                                       paddingRight: '3.5%',
-                                       borderTopRightRadius: '32px',
+                                       paddingLeft: '4.2%',
+                                       paddingRight: '4.2%',
+                                       borderTopRightRadius: pxToCqi(42),
                                        background: `linear-gradient(to right, ${proc.colorStart}, ${proc.colorEnd})`,
                                        color: '#151b32',
-                                       fontSize: pxToCqi(
-                                          Math.round(
-                                             82 * (itemBadgeScale / 100)
-                                          )
-                                       ),
+                                       fontSize: pxToCqi(82),
                                        fontFamily: '"Onest", sans-serif',
                                        lineHeight: 1,
                                        transform: `scale(${itemBadgeScale / 100})`,
@@ -4979,13 +4968,15 @@ export default function PriceTagsTab() {
 
                                           {/* Шильдик вида обработки */}
                                           <div
-                                             className='absolute left-[1.5%] bottom-0 flex items-center justify-center font-black'
+                                             className='absolute left-0 bottom-0 flex items-center justify-center font-black'
                                              style={{
                                                 height: '24%',
                                                 minWidth: '26%',
-                                                paddingLeft: '3.5%',
-                                                paddingRight: '3.5%',
-                                                borderTopRightRadius: '20px',
+                                                paddingLeft: '4.2%',
+                                                paddingRight: '4.2%',
+                                                borderTopRightRadius:
+                                                   Math.round(42 * printScale) +
+                                                   'px',
                                                 background:
                                                    'linear-gradient(to right, ' +
                                                    proc.colorStart +
@@ -4994,9 +4985,8 @@ export default function PriceTagsTab() {
                                                    ')',
                                                 color: '#151b32',
                                                 fontSize:
-                                                   Math.round(
-                                                      24 * printBadgeScale
-                                                   ) + 'px',
+                                                   Math.round(82 * printScale) +
+                                                   'px',
                                                 fontFamily:
                                                    '"Onest", sans-serif',
                                                 lineHeight: 1,
