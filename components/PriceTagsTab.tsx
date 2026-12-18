@@ -664,7 +664,7 @@ export async function drawTagBackToCanvas(
 }
 
 // Генератор PDF документа со строгой сеткой ценников 10см х 6см на листах А4 (8 шт на страницу)
-// без белых межстрочных зазоров, без левого синего отступа (с правым вылетом 1.5 мм) и точными метками реза
+// без белых межстрочных зазоров, без внешних вылетов и с точными метками реза
 export async function generatePriceTagsPdf(
    tags: PriceTagItem[],
    drawFn: (
@@ -682,7 +682,6 @@ export async function generatePriceTagsPdf(
 ): Promise<Blob> {
    const cardW = 283.465 // 100mm в pt (72 pt / inch * 100mm / 25.4mm)
    const cardH = 170.079 // 60mm в pt
-   const bleedW = 4.252 // 1.5mm внешний синий вылет справа от ценников (слева без отступа)
    const colX = [14.173, 297.638] // 5mm и 105mm слева
    const topMarginPt = 34.016 // 12mm сверху листа А4
    const row0Bottom = 841.89 - topMarginPt - cardH
@@ -892,7 +891,7 @@ export async function generatePriceTagsPdf(
       let contentStream = 'q\n'
       const pageXObjects: { name: string; objNum: number }[] = []
 
-      // Для лицевой стороны рисуем синий вылет 1.5 мм только справа от ценников (слева край идёт вровень с шильдиком) и сплошную подложку под стыки рядов
+      // Для лицевой стороны рисуем сплошную синюю подложку строго в границах карточек (без внешних вылетов, чтобы исключить просветы на стыках рядов)
       if (!page.isBack && pageSlots.length > 0) {
          const rowsMap = new Map<number, PageSlot[]>()
          for (const slot of pageSlots) {
@@ -910,13 +909,8 @@ export async function generatePriceTagsPdf(
             const padBot = hasBelow ? 0.15 : 0
             const padTop = hasAbove ? 0.15 : 0
             const [lr, lg, lb] = firstSlot.image.leftRgb
-            const [rr, rg, rb] = lastSlot.image.rightRgb
 
-            // Правый вылет 1.5 мм синим цветом (справа от правой линии реза)
-            const rightBleedX = colX[lastSlot.col] + cardW - 1.0
-            contentStream += `q ${rr.toFixed(3)} ${rg.toFixed(3)} ${rb.toFixed(3)} rg ${rightBleedX.toFixed(3)} ${(y - padBot).toFixed(3)} ${(bleedW + 1.0).toFixed(3)} ${(cardH + padBot + padTop).toFixed(3)} re f Q\n`
-
-            // Сплошная синяя подложка за рядом (строго от левого края без левого отступа), исключающая просвет на стыках
+            // Сплошная синяя подложка за рядом (строго в границах 100x60 мм без левого и правого вылетов)
             const bgStartX = colX[firstSlot.col]
             const bgEndX = colX[lastSlot.col] + cardW
             contentStream += `q ${lr.toFixed(3)} ${lg.toFixed(3)} ${lb.toFixed(3)} rg ${bgStartX.toFixed(3)} ${(y - padBot).toFixed(3)} ${(bgEndX - bgStartX).toFixed(3)} ${(cardH + padBot + padTop).toFixed(3)} re f Q\n`
@@ -991,8 +985,8 @@ export async function generatePriceTagsPdf(
             })
             rightSideTicks.forEach((entry) => {
                const [xStr, yStr] = entry.split('|')
-               const bleedEnd = Number(xStr) + bleedW
-               contentStream += `${(bleedEnd + gapPt).toFixed(3)} ${yStr} m ${(bleedEnd + gapPt + hTickLen).toFixed(3)} ${yStr} l S\n`
+               const rx = Number(xStr)
+               contentStream += `${(rx + gapPt).toFixed(3)} ${yStr} m ${(rx + gapPt + hTickLen).toFixed(3)} ${yStr} l S\n`
             })
          }
          contentStream += 'Q\n'
