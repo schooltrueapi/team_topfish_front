@@ -1676,13 +1676,6 @@ export default function ClientsCallingTab({
       }
    }
 
-   // Свернуть в реестр (не сбрасывая сессию)
-   const handleCloseSession = () => {
-      setActiveViewMode('registry')
-      setIsDockCollapsed(false)
-      setIsDockVisible(true)
-   }
-
    // Полное завершение сессии обзвона по городу (выход в реестр)
    const handleFinishAndExitSession = () => {
       const finishedCity = sessionCity
@@ -1690,7 +1683,24 @@ export default function ClientsCallingTab({
       setSessionCity('')
       setSessionClients([])
       setCurrentCallIndex(0)
+      setSelectedCallAction(null)
+      setCallActionNote('')
+      setWorkspaceQueueSearch('')
+      setSessionQuickPhoneValue('')
+      setSessionStats({
+         orderPlaced: 0,
+         callback: 0,
+         noAnswer: 0,
+         didNotPay: 0,
+         other: 0,
+         skipped: 0,
+         closed: 0,
+         stopped: 0,
+         callThemselves: 0,
+      })
       setIsSessionFinished(false)
+      setIsDockCollapsed(false)
+      setIsDockVisible(false)
       setActiveViewMode('registry')
       const userKey = user?.id ? `topfish_calling_session_${user.id}` : 'topfish_calling_session'
       try {
@@ -3211,8 +3221,9 @@ export default function ClientsCallingTab({
 
                         <button
                            type='button'
-                           onClick={handleCloseSession}
+                           onClick={handleFinishAndExitSession}
                            className='px-3.5 py-2 rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer'
+                           title='Полностью завершить текущий обзвон и выйти в реестр'
                         >
                            <X className='w-4 h-4' />
                            <span>Завершить</span>

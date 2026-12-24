@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import api from '@/lib/api'
 import toast from 'react-hot-toast'
 import {
@@ -10,9 +10,32 @@ import {
    XCircle,
    HelpCircle,
    ArrowRight,
-   Sparkles,
+   TrendingUp,
+   Minus,
+   Info,
    X,
 } from 'lucide-react'
+
+interface InflowStep {
+   from: number
+   to: number
+   diff: number
+   at?: string | null
+   fileName?: string | null
+}
+
+interface FactOutputHint {
+   status: 'PRODUCED' | 'NO_INFLOW' | 'NO_DATA'
+   startStockKg: number
+   currentStockKg: number
+   hasPrevStock: boolean
+   totalInflowKg: number
+   totalOutflowKg: number
+   netDeltaKg: number
+   prevWeekNumber?: number | null
+   historyPointsCount: number
+   inflowSteps?: InflowStep[]
+}
 
 interface PlannedItem {
    id: string
@@ -21,6 +44,41 @@ interface PlannedItem {
    stockKg?: number
    isNew?: boolean
    newExpiresAt?: string | null
+   factOutput?: FactOutputHint | null
+}
+
+function formatKg(value: number): string {
+   const rounded = Math.round((Number(value) || 0) * 10) / 10
+   return rounded.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
+}
+
+function formatInflowTooltip(fact: FactOutputHint): string {
+   const lines: string[] = []
+   if (fact.hasPrevStock && fact.prevWeekNumber) {
+      lines.push(`Начало (конец нед. №${fact.prevWeekNumber}): ${formatKg(fact.startStockKg)} кг`)
+   } else {
+      lines.push(`Начало периода: ${formatKg(fact.startStockKg)} кг`)
+   }
+   lines.push(`Конец недели: ${formatKg(fact.currentStockKg)} кг`)
+   if (fact.inflowSteps && fact.inflowSteps.length > 0) {
+      lines.push('Зафиксированные приходы по 1С:')
+      for (const step of fact.inflowSteps) {
+         const dateLabel = step.at
+            ? new Date(step.at).toLocaleDateString('ru-RU', {
+                 day: '2-digit',
+                 month: '2-digit',
+              })
+            : ''
+         const filePart = step.fileName ? ` (${step.fileName})` : ''
+         lines.push(
+            `• ${dateLabel ? `${dateLabel}: ` : ''}${formatKg(step.from)} → ${formatKg(step.to)} кг (+${formatKg(step.diff)} кг)${filePart}`
+         )
+      }
+   }
+   if (fact.totalOutflowKg > 0.1) {
+      lines.push(`Расход / продажи за неделю: −${formatKg(fact.totalOutflowKg)} кг`)
+   }
+   return lines.join('\n')
 }
 
 interface ReviewModalProps {
@@ -39,7 +97,30 @@ export default function ReviewModal({
    onReviewConfirmed,
    onClose,
 }: ReviewModalProps) {
-   const items = reviewWeek.plannedItems || []
+   const items = useMemo(
+      () =>
+         [...(reviewWeek.plannedItems || [])].sort((a, b) =>
+            (a.productName || '').localeCompare(b.productName || '', 'ru', {
+               sensitivity: 'base',
+            })
+         ),
+      [reviewWeek.plannedItems]
+   )
+
+   const factSummary = useMemo(() => {
+      let hasAnyFact = false
+      let produced = 0
+      let noInflow = 0
+      let noData = 0
+      for (const it of items) {
+         if (!it.factOutput) continue
+         hasAnyFact = true
+         if (it.factOutput.status === 'PRODUCED') produced++
+         else if (it.factOutput.status === 'NO_INFLOW') noInflow++
+         else noData++
+      }
+      return { hasAnyFact, produced, noInflow, noData }
+   }, [items])
 
    // Закрытие по Escape
    useEffect(() => {
@@ -180,6 +261,32 @@ export default function ReviewModal({
                </div>
             </div>
 
+            {/* Краткая подсказка по сортировке и сводке 1С */}
+            <div className='px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 flex-shrink-0'>
+               <span className='font-medium'>
+                  Отсортировано по алфавиту (А–Я)
+               </span>
+               {factSummary.hasAnyFact && (
+                  <div className='flex flex-wrap items-center gap-2 font-semibold'>
+                     {factSummary.produced > 0 && (
+                        <span className='px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200'>
+                           По 1С вышло: {factSummary.produced} из {items.length}
+                        </span>
+                     )}
+                     {factSummary.noInflow > 0 && (
+                        <span className='px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200'>
+                           Без прихода: {factSummary.noInflow}
+                        </span>
+                     )}
+                     {factSummary.noData === items.length && (
+                        <span className='px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200'>
+                           Нет данных 1С для сверки за неделю №{reviewWeek.weekNumber}
+                        </span>
+                     )}
+                  </div>
+               )}
+            </div>
+
             {/* Список запланированных позиций */}
             <div className='p-6 overflow-y-auto flex-1 divide-y divide-slate-100 space-y-4'>
                {items.map((item, index) => {
@@ -188,36 +295,88 @@ export default function ReviewModal({
                      comment: '',
                   }
                   const status = currentOutcome.status
+                  const fact = item.factOutput
 
                   return (
                      <div key={item.id} className='pt-4 first:pt-0'>
-                        <div className='flex flex-col md:flex-row md:items-center justify-between gap-3 mb-2.5'>
-                           <div className='flex items-center gap-2'>
-                              <span className='text-xs font-bold text-slate-400 w-5'>
+                        <div className='flex flex-col md:flex-row md:items-start justify-between gap-2 mb-2.5'>
+                           <div className='flex items-start gap-2 min-w-0'>
+                              <span className='text-xs font-bold text-slate-400 w-6 pt-1 shrink-0'>
                                  #{index + 1}
                               </span>
-                              <div>
-                                 <span className='font-bold text-slate-900 text-base'>
-                                    {item.productName}
-                                 </span>
-                                 {item.category && (
-                                    <span className='text-xs text-slate-500 ml-2'>
-                                       ({item.category})
+                              <div className='min-w-0'>
+                                 <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
+                                    <span className='font-bold text-slate-900 text-base'>
+                                       {item.productName}
                                     </span>
+                                    {item.category && (
+                                       <span className='text-xs text-slate-500'>
+                                          ({item.category})
+                                       </span>
+                                    )}
+                                    {item.isNew && (
+                                       <span
+                                          title={
+                                             item.newExpiresAt
+                                                ? `Новинка активна до ${new Date(item.newExpiresAt).toLocaleDateString('ru-RU')}`
+                                                : 'Новинка (активна 2 месяца)'
+                                          }
+                                          className='px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200'
+                                       >
+                                          НОВИНКА
+                                       </span>
+                                    )}
+                                 </div>
+
+                                 {/* Подсказка по фактическому выходу из 1С за прошлую неделю */}
+                                 {fact && (
+                                    <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
+                                       {fact.status === 'PRODUCED' ? (
+                                          <span
+                                             title={formatInflowTooltip(fact)}
+                                             className='inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 cursor-help'
+                                          >
+                                             <TrendingUp className='w-3.5 h-3.5 text-emerald-600 shrink-0' />
+                                             <span>
+                                                По 1С вышло: +{formatKg(fact.totalInflowKg)} кг
+                                             </span>
+                                             <span className='font-medium text-emerald-700/90'>
+                                                (было {formatKg(fact.startStockKg)} → {formatKg(fact.currentStockKg)} кг
+                                                {fact.totalOutflowKg > 0.1
+                                                   ? `, расход −${formatKg(fact.totalOutflowKg)} кг`
+                                                   : ''}
+                                                )
+                                             </span>
+                                          </span>
+                                       ) : fact.status === 'NO_INFLOW' ? (
+                                          <span
+                                             title={formatInflowTooltip(fact)}
+                                             className='inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 cursor-help'
+                                          >
+                                             <Minus className='w-3.5 h-3.5 text-amber-600 shrink-0' />
+                                             <span>По 1С прихода не было</span>
+                                             <span className='font-medium text-amber-700/90'>
+                                                {fact.totalOutflowKg > 0.1
+                                                   ? `(было ${formatKg(fact.startStockKg)} → ${formatKg(fact.currentStockKg)} кг, расход −${formatKg(fact.totalOutflowKg)} кг)`
+                                                   : `(остаток: ${formatKg(fact.currentStockKg)} кг)`}
+                                             </span>
+                                          </span>
+                                       ) : (
+                                          <span
+                                             title={formatInflowTooltip(fact)}
+                                             className='inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 cursor-help'
+                                          >
+                                             <Info className='w-3.5 h-3.5 text-slate-400 shrink-0' />
+                                             <span>
+                                                {fact.historyPointsCount === 1
+                                                   ? `1 выгрузка 1С · остаток ${formatKg(fact.currentStockKg)} кг (не с чем сравнить)`
+                                                   : `Нет выгрузок 1С для сверки (остаток: ${formatKg(fact.currentStockKg)} кг)`}
+                                             </span>
+                                          </span>
+                                       )}
+                                    </div>
                                  )}
                               </div>
-                              {item.isNew && (
-                                 <span
-                                    title={
-                                       item.newExpiresAt
-                                          ? `Новинка активна до ${new Date(item.newExpiresAt).toLocaleDateString('ru-RU')}`
-                                          : 'Новинка (активна 2 месяца)'
-                                    }
-                                    className='px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200'
-                                 >
-                                    НОВИНКА
-                                 </span>
-                              )}
                            </div>
                         </div>
 
